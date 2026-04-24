@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#0e1013" />
+  <title>Taskdeck</title>
+  <link rel="stylesheet" href="/styles.css" />
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Ctext y='52' font-size='54'%3E%F0%9F%97%82%EF%B8%8F%3C/text%3E%3C/svg%3E" />
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="#/">🗂️ taskdeck</a>
+    <nav>
+      <a href="#/" data-route="/">Dashboard</a>
+      <a href="#/projects" data-route="/projects">Projects</a>
+    </nav>
+    <div class="spacer"></div>
+    <input id="search" type="search" placeholder="/ to search" />
+    <button id="new-task-btn" class="btn primary">+ Task</button>
+  </header>
+
+  <main id="view"></main>
+
+  <!-- Task modal -->
+  <div id="task-modal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-backdrop" data-close></div>
+    <div class="modal-panel" id="task-modal-panel"></div>
+  </div>
+
+  <!-- New task modal -->
+  <div id="new-task-modal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-backdrop" data-close></div>
+    <div class="modal-panel">
+      <h2>New task</h2>
+      <form id="new-task-form">
+        <label>Title <input name="title" required autocomplete="off" /></label>
+        <label>Project
+          <select name="project_id">
+            <option value="">— none —</option>
+          </select>
+        </label>
+        <label>Assigned to
+          <select name="assigned_to">
+            <option value="">— unassigned —</option>
+            <option value="human">human</option>
+            <option value="finn">finn</option>
+          </select>
+        </label>
+        <label>Description
+          <textarea name="description" rows="4" placeholder="Optional. Markdown ok."></textarea>
+        </label>
+        <div class="row gap end">
+          <button type="button" class="btn" data-close>Cancel</button>
+          <button type="submit" class="btn primary">Create</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Shortcut help modal -->
+  <div id="help-modal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-backdrop" data-close></div>
+    <div class="modal-panel">
+      <h2>Keyboard shortcuts</h2>
+      <ul class="shortcuts">
+        <li><kbd>n</kbd> new task</li>
+        <li><kbd>/</kbd> focus search</li>
+        <li><kbd>?</kbd> show this help</li>
+        <li><kbd>esc</kbd> close modals</li>
+        <li><kbd>g</kbd> then <kbd>d</kbd> go to dashboard</li>
+        <li><kbd>g</kbd> then <kbd>p</kbd> go to projects</li>
+      </ul>
+      <div class="row end"><button class="btn" data-close>Close</button></div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+
+  <script src="/app.js" type="module"></script>
+</body>
+</html>
