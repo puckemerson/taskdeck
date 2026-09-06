@@ -19,7 +19,59 @@ app.onError((err, c) => {
 });
 
 // ---- Health -----------------------------------------------------------------
-app.get('/api/health', (c) => c.json({ ok: true, ts: Date.now() }));
+app.get('/health', (c) => {
+  const checks = {};
+  
+  // Check database
+  try {
+    db.db.prepare('SELECT 1').get();
+    checks.database = 'ok';
+  } catch (e) {
+    checks.database = 'error';
+  }
+  
+  const status = Object.values(checks).includes('error') ? 'unhealthy' : 'healthy';
+  const statusCode = status === 'unhealthy' ? 503 : 200;
+  
+  return c.json({
+    status,
+    service: 'taskdeck',
+    version: '1.0.0',
+    timestamp: Date.now(),
+    uptime: process.uptime(),
+    checks
+  }, statusCode);
+});
+
+// Health check management endpoints
+app.get('/api/health-checks', (c) => c.json(db.listHealthChecks()));
+
+app.get('/api/projects/:id/health-history', (c) => {
+  const id = Number(c.req.param('id'));
+  const hours = Number(c.req.query('hours')) || 24;
+  return c.json(db.getHealthCheckHistory(id, hours));
+});
+
+app.post('/api/projects/:id/health-check', async (c) => {
+  const id = Number(c.req.param('id'));
+  const body = await c.req.json();
+  const project = db.getProject(id);
+  if (!project) return c.json({ error: 'not found' }, 404);
+  
+  // Update project with health check URL
+  db.updateProject(id, { health_check_url: body.url });
+  
+  // Upsert health check record
+  const hc = db.upsertHealthCheck(id, body.url);
+  return c.json(hc);
+});
+
+app.delete('/api/projects/:id/health-check', (c) => {
+  const id = Number(c.req.param('id'));
+  db.updateProject(id, { health_check_url: null });
+  db.deleteHealthCheck(id);
+  return c.json({ ok: true });
+});
 
 // ---- Dashboard --------------------------------------------------------------
 app.get('/api/dashboard', (c) => c.json(db.dashboardSummary()));
@@ -140,6 +192,14 @@ app.post('/api/agent/claim', async (c) => {
   if (task.status !== 'not_started') {
     return c.json({ error: `task is ${task.status}, cannot claim`, task }, 409);
   }
+  const depCheck = db.getTaskDependencyStatus(id);
+  if (!depCheck.ok) {
+    return c.json({
+      error: `dependency not satisfied: ${depCheck.reason}`,
+      task,
+      dependency: depCheck.dependency || null,
+    }, 409);
+  }
   const actor = body.actor || `agent:${key.slice(0, 8)}`;
   const t = db.updateTaskStatus(id, 'in_progress', {
     actor,
@@ -169,6 +229,16 @@ app.post('/api/agent/complete', async (c) => {
   return c.json(t);
 });
 
+app.post('/api/tasks/:id/heartbeat', async (c) => {
+  const id = Number(c.req.param('id'));
+  const body = await c.req.json();
+  const key = body.sub_agent_session_key;
+  if (!key) return c.json({ error: 'sub_agent_session_key required' }, 400);
+  const t = db.pingHeartbeat(id, key);
+  if (!t) return c.json({ error: 'task not found' }, 404);
+  return c.json({ ok: true, last_heartbeat_at: t.last_heartbeat_at });
+});
+
 app.post('/api/agent/fail', async (c) => {
   const body = await c.req.json();
   const id = Number(body.task_id);
@@ -187,6 +257,33 @@ app.post('/api/agent/fail', async (c) => {
     requireSessionKey: true,
   });
   return c.json(t);
+});
+
+// ---- Agent activity --------------------------------------------------------
+app.get('/api/agents', async (c) => {
+  const { readFile } = await import('node:fs/promises');
+  const SESSIONS_PATH = '/home/wlifferth/.openclaw/agents/main/sessions/sessions.json';
+  try {
+    const raw = await readFile(SESSIONS_PATH, 'utf-8');
+    const store = JSON.parse(raw);
+
+    const main = store['agent:main:main'] || {};
+
+    // Channel sessions: keys matching agent:main:<provider>:*
+    const channelSessions = Object.entries(store)
+      .filter(([k]) => /^agent:main:[^s][^:]+:/.test(k) && !k.includes(':subagent:'))
+      .map(([k, v]) => ({ sessionKey: k, ...v }));
+
+    // Subagent sessions: keys matching agent:main:subagent:*
+    const subagentSessions = Object.entries(store)
+      .filter(([k]) => k.startsWith('agent:main:subagent:'))
+      .map(([k, v]) => ({ sessionKey: k, ...v }))
+      .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+
+    return c.json({ main, channelSessions, subagentSessions });
+  } catch (e) {
+    return c.json({ error: String(e.message), main: {}, channelSessions: [], subagentSessions: [] }, 500);
+  }
 });
 
 // ---- Static frontend --------------------------------------------------------

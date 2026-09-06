@@ -6,7 +6,8 @@
   "main": "src/index.js",
   "scripts": {
     "start": "node src/index.js",
-    "dev": "node --watch src/index.js"
+    "dev": "node --watch src/index.js",
+    "health-monitor": "node src/health-monitor.js"
   },
   "dependencies": {
     "@hono/node-server": "^1.13.7",

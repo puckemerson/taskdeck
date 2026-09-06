@@ -12,8 +12,8 @@
   <header class="topbar">
     <a class="brand" href="#/">🗂️ taskdeck</a>
     <nav>
-      <a href="#/" data-route="/">Dashboard</a>
       <a href="#/projects" data-route="/projects">Projects</a>
+      <a href="#/agents" data-route="/agents">Agents</a>
     </nav>
     <div class="spacer"></div>
     <input id="search" type="search" placeholder="/ to search" />
@@ -21,6 +21,13 @@
   </header>
 
   <main id="view"></main>
+
+  <nav class="mobile-tabbar" aria-label="Mobile navigation">
+    <a href="#/" data-mobile-route="/">Home</a>
+    <a href="#/projects" data-mobile-route="/projects">Projects</a>
+    <button id="mobile-new-task-btn" class="mobile-new-btn">+ Task</button>
+    <a href="#/agents" data-mobile-route="/agents">Agents</a>
+  </nav>
 
   <!-- Task modal -->
   <div id="task-modal" class="modal hidden" role="dialog" aria-modal="true">

@@ -112,6 +112,11 @@ function setActiveNav() {
     const active = target === '/' ? r === '/' : r.startsWith(target);
     a.classList.toggle('active', active);
   });
+  document.querySelectorAll('.mobile-tabbar a').forEach(a => {
+    const target = a.getAttribute('data-mobile-route');
+    const active = target === '/' ? r === '/' : r.startsWith(target);
+    a.classList.toggle('active', active);
+  });
 }
 
 async function render() {
@@ -126,9 +131,14 @@ async function render() {
     } else if (route.startsWith('/projects/')) {
       const id = Number(route.split('/')[2]);
       await renderProjectDetail(id);
+    } else if (route.startsWith('/tasks/status/')) {
+      const status = route.split('/')[3];
+      await renderTasksForStatus(status);
     } else if (route.startsWith('/tasks/')) {
       const id = Number(route.split('/')[2]);
-      await renderTasksForStatus(route);
+      await renderTaskPage(id);
+    } else if (route === '/agents') {
+      await renderAgents();
     } else {
       view.appendChild(el('div', { class: 'empty' }, 'Not found'));
     }
@@ -146,16 +156,22 @@ async function renderDashboard() {
   const h1 = el('h1', {}, 'Dashboard');
   view.appendChild(h1);
 
-  const grid = el('div', { class: 'stat-grid' });
-  grid.appendChild(el('div', { class: 'stat-card' }, [
+  // Active projects — full width at top
+  const projectsCard = el('div', { class: 'stat-card stat-card-wide' }, [
     el('div', { class: 'num' }, String(data.active_projects)),
     el('div', { class: 'lbl' }, 'Active projects'),
-  ]));
+  ]);
+  view.appendChild(projectsCard);
+
+  // Status breakdown cards — clickable, drill into filtered task list
+  const grid = el('div', { class: 'stat-grid', style: 'margin-top: 10px;' });
   for (const s of STATUSES) {
-    grid.appendChild(el('div', { class: 'stat-card' }, [
+    const card = el('div', { class: 'stat-card stat-card-clickable', title: `View ${STATUS_LABEL[s]} tasks` }, [
       el('div', { class: 'num' }, String(data.status_counts[s] || 0)),
       el('div', { class: 'lbl row gap' }, [el('span', { class: `dot ${s}` }), STATUS_LABEL[s]]),
-    ]));
+    ]);
+    card.addEventListener('click', () => { location.hash = `#/tasks/status/${s}`; });
+    grid.appendChild(card);
   }
   view.appendChild(grid);
 
@@ -198,6 +214,29 @@ async function renderDashboard() {
   view.appendChild(act);
 }
 
+async function renderTasksForStatus(status) {
+  const label = STATUS_LABEL[status] || status;
+  view.appendChild(el('div', { class: 'breadcrumb' }, [
+    el('a', { href: '#/' }, 'Dashboard'),
+    ' / ',
+    label,
+  ]));
+  view.appendChild(el('h1', {}, label));
+
+  let tasks;
+  try { tasks = await api.listTasks({ status }); }
+  catch (e) { view.appendChild(el('div', { class: 'empty' }, 'Error loading tasks: ' + e.message)); return; }
+
+  if (!tasks.length) {
+    view.appendChild(el('div', { class: 'empty' }, `No tasks with status "${label}".`));
+    return;
+  }
+
+  const ul = el('ul', { class: 'task-list' });
+  for (const t of tasks) ul.appendChild(taskListItem(t));
+  view.appendChild(el('div', { class: 'panel' }, [ul]));
+}
+
 function activityItem(ev) {
   const summary = describeEvent(ev);
   const li = el('li', {}, [
@@ -209,7 +248,7 @@ function activityItem(ev) {
     el('div', { class: 'meta' }, `${ev.actor} · ${timeAgo(ev.created_at)}`),
   ]);
   li.style.cursor = 'pointer';
-  li.addEventListener('click', () => openTaskModal(ev.task_id));
+  li.addEventListener('click', () => { location.hash = `#/tasks/${ev.task_id}`; });
   return li;
 }
 
@@ -226,13 +265,15 @@ function describeEvent(ev) {
 }
 
 function taskListItem(t) {
+  const live = isActiveLive(t);
   const li = el('li', {}, [
     el('span', { class: `dot ${t.status}`, title: STATUS_LABEL[t.status] }),
     el('span', { class: 'title' }, t.title),
+    live ? el('span', { class: 'live-badge' }, '● live') : '',
     t.assigned_to ? el('span', { class: 'faint' }, `@${t.assigned_to}`) : '',
     el('span', { class: 'faint' }, timeAgo(t.updated_at)),
   ]);
-  li.addEventListener('click', () => openTaskModal(t.id));
+  li.addEventListener('click', () => { location.hash = `#/tasks/${t.id}`; });
   return li;
 }
 
@@ -252,9 +293,25 @@ async function renderProjectsList() {
       el('h3', {}, p.name),
       el('div', { class: 'desc' }, p.description || '—'),
     ]);
-    // fetch counts lazily
-    loadProjectCounts(p.id).then(counts => {
+    // fetch counts and health lazily
+    loadProjectCounts(p.id).then(data => {
+      const counts = data.task_counts || {};
+      const health = data.health_check;
+      
       const dots = el('div', { class: 'meta' });
+      
+      // Health status badge
+      if (health && health.last_check_at) {
+        const healthBadge = el('span', { 
+          class: `health-badge health-${health.status || 'unknown'}`,
+          title: health.last_error || `${health.status} - ${health.response_time_ms}ms`
+        }, [
+          health.status === 'healthy' ? '✓' : health.status === 'degraded' ? '⚠' : '✗',
+          ` ${health.response_time_ms}ms`
+        ]);
+        dots.appendChild(healthBadge);
+      }
+      
       for (const s of STATUSES) {
         const n = counts[s] || 0;
         if (n === 0) continue;
@@ -272,8 +329,11 @@ async function renderProjectsList() {
 }
 
 async function loadProjectCounts(id) {
-  try { const p = await api.getProject(id); return p.task_counts || {}; }
-  catch { return {}; }
+  try { 
+    const p = await api.getProject(id); 
+    return { task_counts: p.task_counts || {}, health_check: p.health_check }; 
+  }
+  catch { return { task_counts: {}, health_check: null }; }
 }
 
 async function openNewProjectPrompt() {
@@ -334,6 +394,41 @@ async function renderProjectDetail(id) {
     view.appendChild(meta);
   }
 
+  // Health check status and history
+  if (project.health_check && project.health_check.last_check_at) {
+    const hc = project.health_check;
+    const healthPanel = el('div', { class: 'panel', style: 'margin-bottom: 16px;' });
+    const healthHeader = el('div', { class: 'row gap', style: 'justify-content: space-between; align-items: center; margin-bottom: 12px;' }, [
+      el('h3', {}, 'Health Status'),
+      el('span', { 
+        class: `health-badge health-${hc.status}`,
+        style: 'font-size: 14px; padding: 4px 12px;'
+      }, [
+        hc.status === 'healthy' ? '✓ Healthy' : hc.status === 'degraded' ? '⚠ Degraded' : '✗ Unhealthy'
+      ])
+    ]);
+    healthPanel.appendChild(healthHeader);
+    
+    const healthMeta = el('div', { class: 'row gap', style: 'flex-wrap: wrap; margin-bottom: 12px;' }, [
+      el('span', { class: 'chip' }, `Response: ${hc.response_time_ms}ms`),
+      el('span', { class: 'chip' }, `Last check: ${timeAgo(hc.last_check_at)}`),
+      hc.error_count_24h > 0 ? el('span', { class: 'chip', style: 'background: #fee; color: #c00;' }, `${hc.error_count_24h} errors (24h)`) : null,
+      hc.last_error ? el('span', { class: 'chip', style: 'background: #fee; color: #c00;' }, `Error: ${hc.last_error}`) : null,
+    ].filter(Boolean));
+    healthPanel.appendChild(healthMeta);
+    
+    // Load and render health history chart
+    const chartContainer = el('div', { style: 'height: 120px; position: relative;' });
+    healthPanel.appendChild(chartContainer);
+    view.appendChild(healthPanel);
+    
+    // Fetch history and render chart
+    fetch(`/api/projects/${id}/health-history?hours=24`)
+      .then(r => r.json())
+      .then(history => renderHealthChart(chartContainer, history))
+      .catch(e => console.error('Failed to load health history:', e));
+  }
+
   // Kanban
   const tasks = project.tasks || [];
   const kanban = el('div', { class: 'kanban' });
@@ -360,11 +455,20 @@ function shortUrl(u) {
   catch { return u; }
 }
 
+function isActiveLive(t) {
+  return t.status === 'in_progress' && t.last_heartbeat_at && (Date.now() - t.last_heartbeat_at) < 60000;
+}
+
 function taskCard(t) {
-  const c = el('div', { class: `task-card ${t.status}`, onclick: () => openTaskModal(t.id) }, [
-    el('div', { class: 'title' }, t.title),
+  const live = isActiveLive(t);
+  const c = el('div', { class: `task-card ${t.status}${live ? ' live' : ''}`, onclick: () => { location.hash = `#/tasks/${t.id}`; } }, [
+    el('div', { class: 'title-row-card' }, [
+      el('div', { class: 'title' }, t.title),
+      live ? el('span', { class: 'live-badge', title: 'Agent actively working' }, '● live') : '',
+    ]),
     el('div', { class: 'sub' }, [
       t.assigned_to ? el('span', {}, '@' + t.assigned_to) : '',
+      t.sub_agent_session_key ? el('span', { class: 'agent-key', title: 'Sub-agent session' }, '🤖 ' + t.sub_agent_session_key.slice(0, 8)) : '',
       el('span', {}, timeAgo(t.updated_at)),
     ]),
   ]);
@@ -377,7 +481,7 @@ function filterBySearch(list) {
   return list.filter(t => (t.title || '').toLowerCase().includes(q) || (t.description || '').toLowerCase().includes(q));
 }
 
-// ---- Task modal ----------------------------------------------------------
+// ---- Task detail ----------------------------------------------------------
 const taskModal = document.getElementById('task-modal');
 const taskPanel = document.getElementById('task-modal-panel');
 const newTaskModal = document.getElementById('new-task-modal');
@@ -396,10 +500,32 @@ async function openTaskModal(id) {
   let detail;
   try { detail = await api.getTask(id); }
   catch (e) { showToast(e.message, true); closeModal(taskModal); return; }
-  renderTaskDetail(detail);
+  await renderTaskDetail(detail);
 }
 
-function renderTaskDetail(t) {
+async function renderTaskPage(id) {
+  const t = await api.getTask(id);
+  view.innerHTML = '';
+  view.appendChild(el('div', { class: 'row gap', style: 'margin-bottom:10px;' }, [
+    el('button', { class: 'btn', onclick: () => history.back() }, '← Back'),
+    el('a', { href: '#/' }, 'Dashboard'),
+  ]));
+  const projects = await api.listProjects();
+  const projectById = new Map((projects || []).map(p => [p.id, p]));
+  if (t.project_id) {
+    const p = projectById.get(t.project_id);
+    view.appendChild(el('div', { class: 'breadcrumb' }, [
+      'Project: ',
+      el('a', { href: `#/projects/${t.project_id}` }, p?.name || `#${t.project_id}`),
+    ]));
+  }
+  taskPanel.innerHTML = '';
+  await renderTaskDetail(t);
+  const node = taskPanel.firstElementChild;
+  if (node) view.appendChild(node);
+}
+
+async function renderTaskDetail(t) {
   taskPanel.innerHTML = '';
   const wrap = el('div', { class: 'task-detail' });
 
@@ -453,10 +579,34 @@ function renderTaskDetail(t) {
   }
   meta.appendChild(labelWrap('Assigned to', assignSel));
 
+  const projects = await api.listProjects();
+  const projectSel = el('select', {
+    onchange: async (e) => {
+      const v = e.target.value;
+      try {
+        await api.updateTask(t.id, { project_id: v ? Number(v) : null, actor: 'human' });
+        showToast('Project updated');
+        if (location.hash.startsWith('#/tasks/')) {
+          await renderTaskPage(t.id);
+        } else {
+          openTaskModal(t.id);
+        }
+      } catch (err) { showToast(err.message, true); }
+    },
+  });
+  projectSel.appendChild(el('option', { value: '' }, '— none —'));
+  for (const p of projects || []) {
+    const o = el('option', { value: String(p.id) }, p.name);
+    if (t.project_id === p.id) o.setAttribute('selected', '');
+    projectSel.appendChild(o);
+  }
+  meta.appendChild(labelWrap('Project', projectSel));
+
   if (t.project_id) {
+    const p = (projects || []).find(x => x.id === t.project_id);
     meta.appendChild(el('div', {}, [
-      el('div', { class: 'muted' }, 'Project'),
-      el('a', { href: `#/projects/${t.project_id}` }, '#' + t.project_id),
+      el('div', { class: 'muted' }, 'Project page'),
+      el('a', { href: `#/projects/${t.project_id}` }, p?.name || ('#' + t.project_id)),
     ]));
   }
   if (t.sub_agent_session_key) {
@@ -509,12 +659,21 @@ function renderTaskDetail(t) {
   const evUl = el('ul', { class: 'events' });
   const events = [...(t.events || [])].reverse();
   for (const ev of events) {
-    evUl.appendChild(el('li', {}, [
+    const summary = el('div', {}, [
       el('span', { class: 'actor' }, ev.actor),
       ' ',
-      describeEvent(ev) + (ev.event_type === 'comment' ? '' : ''),
+      describeEvent(ev),
       el('span', { class: 'time' }, timeAgo(ev.created_at)),
-    ]));
+    ]);
+
+    const noteText = (ev.note || '').trim();
+    const noteBlock = noteText
+      ? el('div', { class: 'event-note description', style: 'margin-top:4px;' }, [
+          el('div', { html: renderMarkdown(noteText) }),
+        ])
+      : null;
+
+    evUl.appendChild(el('li', {}, [summary, noteBlock]));
   }
   if (!events.length) evUl.appendChild(el('li', {}, 'No history yet.'));
   wrap.appendChild(evUl);
@@ -546,6 +705,7 @@ function labelWrap(lbl, node) {
 
 // ---- New task modal ------------------------------------------------------
 document.getElementById('new-task-btn').addEventListener('click', () => openNewTaskModal());
+document.getElementById('mobile-new-task-btn').addEventListener('click', () => openNewTaskModal());
 
 async function openNewTaskModal(forcedProjectId = null) {
   const form = document.getElementById('new-task-form');
@@ -585,6 +745,143 @@ document.getElementById('new-task-form').addEventListener('submit', async (e) =>
   } catch (err) { showToast(err.message, true); }
 });
 
+// ---- Agent monitoring view -----------------------------------------------
+let agentsRefreshInterval = null;
+let agentsLastData = null; // cache last successful fetch
+
+function clearAgentsInterval() {
+  if (agentsRefreshInterval) {
+    clearInterval(agentsRefreshInterval);
+    agentsRefreshInterval = null;
+  }
+}
+
+window.addEventListener('hashchange', () => {
+  if (currentRoute() !== '/agents') clearAgentsInterval();
+});
+
+async function renderAgents() {
+  clearAgentsInterval();
+  view.innerHTML = '';
+
+  // Header row with refresh indicator
+  const refreshBadge = el('span', { class: 'refresh-badge hidden' }, '↻');
+  const showOlderState = { open: false };
+
+  const header = el('div', { class: 'agents-header' }, [
+    el('h1', {}, 'Agent activity'),
+    refreshBadge,
+  ]);
+  view.appendChild(header);
+
+  // Agent section container — rendered into, not replaced
+  const agentSection = el('div', { class: 'agent-section' });
+  agentSection.appendChild(el('div', { class: 'empty' }, 'Loading agent activity…'));
+  view.appendChild(agentSection);
+
+  async function fetchAndRender(isRefresh) {
+    refreshBadge.classList.remove('hidden');
+
+    let data;
+    try {
+      data = await api.get('/api/agents');
+      agentsLastData = data;
+    } catch (e) {
+      refreshBadge.classList.add('hidden');
+      // On error, only show error if we have no prior data
+      if (!agentsLastData) {
+        agentSection.innerHTML = '';
+        agentSection.appendChild(el('div', { class: 'empty' }, 'Error loading agents: ' + e.message));
+      }
+      return;
+    }
+
+    refreshBadge.classList.add('hidden');
+    renderAgentSection(agentSection, data, showOlderState);
+  }
+
+  await fetchAndRender(false);
+
+  agentsRefreshInterval = setInterval(() => {
+    if (currentRoute() === '/agents') fetchAndRender(true);
+    else clearAgentsInterval();
+  }, 5000);
+}
+
+function renderAgentSection(container, data, showOlderState) {
+  const { main = {}, channelSessions = [], subagentSessions = [] } = data;
+  const isActive = main.status === 'running' || subagentSessions.some(s => s.status === 'running');
+
+  container.innerHTML = '';
+  const agentBlock = el('div', { class: 'agent-block' });
+
+  // Agent header
+  const agentStatus = isActive ? 'running' : 'idle';
+  agentBlock.appendChild(el('div', { class: 'agent-block-header' }, [
+    el('span', { class: 'agent-name' }, '🐶 Finn'),
+    el('span', { class: `agent-status-badge ${agentStatus}` }, agentStatus === 'running' ? '● active' : '● idle'),
+    main.model ? el('span', { class: 'agent-model' }, main.model) : '',
+  ]));
+
+  // Real channel sessions — nested under Finn
+  for (const cs of channelSessions) {
+    const provider = cs.origin?.provider || cs.sessionKey.split(':')[2] || 'channel';
+    const label = cs.origin?.label || provider;
+    const icon = provider === 'telegram' ? '📱' : provider === 'discord' ? '💬' : '🔗';
+    agentBlock.appendChild(el('div', { class: 'session-row' }, [
+      el('span', { class: 'session-icon' }, icon),
+      el('span', { class: 'session-name' }, label),
+      el('span', { class: 'session-meta' }, cs.updatedAt ? timeAgo(cs.updatedAt) : 'connected'),
+    ]));
+  }
+
+  // Subagent rows — split active vs done
+  const active = subagentSessions.filter(s => s.status === 'running');
+  const failed = subagentSessions.filter(s => s.status === 'error');
+  const recent = subagentSessions.filter(s => s.status === 'done' || !s.status).slice(0, 5);
+  const older = subagentSessions.filter(s => s.status === 'done' || !s.status).slice(5);
+
+  for (const s of [...active, ...failed, ...recent]) {
+    agentBlock.appendChild(subagentRow(s));
+  }
+
+  if (older.length > 0) {
+    const toggleBtn = el('button', {
+      class: 'btn ghost show-older-btn',
+      onclick: () => {
+        showOlderState.open = !showOlderState.open;
+        olderList.classList.toggle('hidden', !showOlderState.open);
+        toggleBtn.textContent = showOlderState.open ? `Hide older ▲` : `Show ${older.length} older ▼`;
+      }
+    }, showOlderState.open ? `Hide older ▲` : `Show ${older.length} older ▼`);
+    agentBlock.appendChild(toggleBtn);
+    const olderList = el('div', { class: showOlderState.open ? '' : 'hidden' });
+    for (const s of older) olderList.appendChild(subagentRow(s));
+    agentBlock.appendChild(olderList);
+  }
+
+  container.appendChild(agentBlock);
+}
+
+function subagentRow(s) {
+  const shortKey = s.sessionKey ? s.sessionKey.slice(-8) : '?';
+  const label = s.label || shortKey;
+  const ts = s.endedAt || s.updatedAt || 0;
+  const timeStr = ts ? timeAgo(ts) : '';
+  const status = s.status || 'done';
+
+  return el('div', { class: `session-row subagent-row status-${status}` }, [
+    el('span', { class: 'session-icon' }, '🤖'),
+    el('span', { class: `subagent-status-dot ${status}` }),
+    el('span', { class: 'session-name mono' }, label),
+    el('span', { class: 'session-meta' }, [
+      el('span', { class: `status-chip ${status}` }, status),
+      s.model ? el('span', { class: 'faint' }, ' · ' + s.model.replace('claude-', '')) : '',
+      timeStr ? el('span', {}, ' · ' + timeStr) : '',
+    ]),
+  ]);
+}
+
 // ---- Search filter -------------------------------------------------------
 let searchTimer;
 searchInput.addEventListener('input', () => {
@@ -619,3 +916,121 @@ document.addEventListener('keydown', (e) => {
   if (gPressed && e.key === 'd') { location.hash = '#/'; gPressed = false; return; }
   if (gPressed && e.key === 'p') { location.hash = '#/projects'; gPressed = false; return; }
 });
+
+// ---- Health Chart Renderer --------------------------------------------------
+function renderHealthChart(container, history) {
+  if (!history || history.length === 0) {
+    container.innerHTML = '<div style="color: #999; text-align: center; padding: 40px;">No health check data available</div>';
+    return;
+  }
+  
+  const width = container.offsetWidth;
+  const height = 120;
+  const padding = { top: 10, right: 10, bottom: 20, left: 50 };
+  const chartWidth = width - padding.left - padding.right;
+  const chartHeight = height - padding.top - padding.bottom;
+  
+  // Find min/max response times
+  const responseTimes = history.map(h => h.response_time_ms || 0);
+  const maxTime = Math.max(...responseTimes, 100);
+  const minTime = Math.min(...responseTimes);
+  
+  // Create SVG
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('width', width);
+  svg.setAttribute('height', height);
+  svg.style.display = 'block';
+  
+  // Background
+  const bg = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+  bg.setAttribute('width', width);
+  bg.setAttribute('height', height);
+  bg.setAttribute('fill', '#fafafa');
+  svg.appendChild(bg);
+  
+  // Grid lines
+  const gridLines = [0.25, 0.5, 0.75, 1.0];
+  gridLines.forEach(ratio => {
+    const y = padding.top + chartHeight * (1 - ratio);
+    const line = document.createElementNS('http://www.w3.org/2000/svg', 'line');
+    line.setAttribute('x1', padding.left);
+    line.setAttribute('y1', y);
+    line.setAttribute('x2', padding.left + chartWidth);
+    line.setAttribute('y2', y);
+    line.setAttribute('stroke', '#e0e0e0');
+    line.setAttribute('stroke-width', '1');
+    svg.appendChild(line);
+    
+    // Y-axis label
+    const label = document.createElementNS('http://www.w3.org/2000/svg', 'text');
+    label.setAttribute('x', padding.left - 5);
+    label.setAttribute('y', y + 4);
+    label.setAttribute('text-anchor', 'end');
+    label.setAttribute('font-size', '10');
+    label.setAttribute('fill', '#999');
+    label.textContent = Math.round(maxTime * ratio) + 'ms';
+    svg.appendChild(label);
+  });
+  
+  // Plot points and lines
+  const points = [];
+  history.forEach((h, i) => {
+    const x = padding.left + (i / (history.length - 1 || 1)) * chartWidth;
+    const ratio = (h.response_time_ms || 0) / maxTime;
+    const y = padding.top + chartHeight * (1 - ratio);
+    points.push({ x, y, status: h.status, time: h.response_time_ms, checked_at: h.checked_at });
+  });
+  
+  // Draw line
+  if (points.length > 1) {
+    const pathData = points.map((p, i) => `${i === 0 ? 'M' : 'L'} ${p.x} ${p.y}`).join(' ');
+    const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    path.setAttribute('d', pathData);
+    path.setAttribute('fill', 'none');
+    path.setAttribute('stroke', '#4a90e2');
+    path.setAttribute('stroke-width', '2');
+    svg.appendChild(path);
+  }
+  
+  // Draw points
+  points.forEach(p => {
+    const circle = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
+    circle.setAttribute('cx', p.x);
+    circle.setAttribute('cy', p.y);
+    circle.setAttribute('r', '4');
+    circle.setAttribute('fill', p.status === 'healthy' ? '#4caf50' : p.status === 'degraded' ? '#ff9800' : '#f44336');
+    circle.setAttribute('stroke', '#fff');
+    circle.setAttribute('stroke-width', '2');
+    
+    const title = document.createElementNS('http://www.w3.org/2000/svg', 'title');
+    title.textContent = `${p.time}ms - ${p.status} - ${new Date(p.checked_at).toLocaleString()}`;
+    circle.appendChild(title);
+    
+    svg.appendChild(circle);
+  });
+  
+  // Time axis labels (first and last)
+  if (history.length > 0) {
+    const firstTime = new Date(history[0].checked_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    const lastTime = new Date(history[history.length - 1].checked_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    
+    const firstLabel = document.createElementNS('http://www.w3.org/2000/svg', 'text');
+    firstLabel.setAttribute('x', padding.left);
+    firstLabel.setAttribute('y', height - 5);
+    firstLabel.setAttribute('font-size', '10');
+    firstLabel.setAttribute('fill', '#999');
+    firstLabel.textContent = firstTime;
+    svg.appendChild(firstLabel);
+    
+    const lastLabel = document.createElementNS('http://www.w3.org/2000/svg', 'text');
+    lastLabel.setAttribute('x', padding.left + chartWidth);
+    lastLabel.setAttribute('y', height - 5);
+    lastLabel.setAttribute('text-anchor', 'end');
+    lastLabel.setAttribute('font-size', '10');
+    lastLabel.setAttribute('fill', '#999');
+    lastLabel.textContent = lastTime;
+    svg.appendChild(lastLabel);
+  }
+  
+  container.appendChild(svg);
+}
